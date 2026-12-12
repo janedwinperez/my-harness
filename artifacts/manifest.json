@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+  "created": "2026-12-12T17:13:11Z",
+  "harness": {
+    "name": "my-harness",
+    "model_api": "gemini/gemini-3.5-flash-lite",
+    "tree": "15a105dce44b87e97e81c2bb5a781b31e39db9012e77cfe99bbb41ac00bd38f4",
+    "files": {
+      ".gitignore": "100644 fda3ba9bfb473fac576abce66431240652b74131",
+      "README.md": "100644 a4fad72e81ca01ccd7ca9e8064cc5944a858a1eb",
+      "requirements.txt": "100644 13ba6dbe5a230d71da63dd42ee49e86f580056dc",
+      "serve.py": "100644 711cebeceb0656932afc76f6ad3f01f26efbf74c",
+      "submission.yaml": "100644 399110fcf8f486d5e05cda748c60025b3369adb7",
+      "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40"
+    },
+    "commit": "58ff785e5e028695e36cbae673cdd0b0b5830e85",
+    "dirty": false
+  },
+  "tasks": {
+    "data-hall-mep-routing": {
+      "run": "my-harness-20261212-115619",
+      "trial": "data-hall-mep-routing__biEw6Rn",
+      "ended": "ok",
+      "reward": 0.0,
+      "tree": "15a105dce44b87e97e81c2bb5a781b31e39db9012e77cfe99bbb41ac00bd38f4",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "app/files/dc_model__hall_seed000_d000__mep_routing/output/solution.py": "5c4dceda8a6a6d66353e0aded345256abcabd532"
+      },
+      "final_message": "2c65306bda7ecd7bf7bf57ed2877a958c7e8ac2f",
+      "deleted": [],
+      "skipped": []
+    }
+  }
+}
