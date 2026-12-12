@@ -651,11 +651,11 @@ class Agent:
           continue
         # Two-stage self-verification gate before allowing task completion
         if (
-            self.verify_rounds += 1
-            nudges, head = 0, ""
+            self.verify_rounds < 2
+            and visible(reply.text)
             and (left is None or left > self.finish_margin + 90)
         ):
-          self.verified = True
+          self.verify_rounds += 1
           nudges, head = 0, ""
           self.messages.append({
               "role": "user",
