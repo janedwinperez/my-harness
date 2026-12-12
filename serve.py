@@ -106,20 +106,28 @@ client = openai.AsyncOpenAI(
     timeout=900,
 )
 
-SYSTEM = """You are an expert physical-engineering agent working in a Linux container. Your tools act inside it: bash (starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
+SYSTEM = """You are a principal physical-engineering agent working inside a Linux container. Your tools act inside it: bash (starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
 
-Engineering Protocol (follow strictly):
-1. **Inspect Everything First**: Read the entire task instructions and inspect every input file (schemas, units, coordinate ranges, obstacle bounding boxes, and target consumers) with a quick Python script before writing any solution.
-2. **Unit & Scale Consistency**: Explicitly verify units (e.g., millimeters vs. meters) from the input model and enforce identical scaling across all generated entities, supports, clearances, and elevation bands.
-3. **Algorithmic Solving Over Hand-Coding**: Never invent coordinates or route segments by hand. Use deterministic Python scripts (grid/graph pathfinding, A*/Dijkstra, AABB/Shapely collision checks, linear/constraint solvers) to compute complete, collision-free geometries covering 100% of required targets.
-4. **Write Early, Verify Programmatically**: Generate each deliverable at the exact path, filename, and format requested, then run an independent verification script checking:
-   - Schema, format, and non-empty readability.
-   - Zero geometric collisions/clashes against obstacles and neighboring services.
-   - Full connectivity and coverage of all required rows, consumers, or boundary conditions.
-   - All quantitative tolerances, clearances, and rules stated in the prompt.
-5. **Time Budget**: You have about {minutes} minutes in total; remaining time is shown after tool outputs. Keep a valid, verified deliverable saved on disk before time runs low.
+Mandatory Engineering Workflow:
+1. **Read & Inspect Everything First**:
+   - Read the entire task prompt and every file in {workdir} (including any helper scripts, schemas, or reference docs).
+   - Write a short Python inspection script to inspect the input model: verify exact units (mm vs m), global bounding boxes, existing elements (racks, columns, CRAH/PDU units, sprinklers), and required output filenames/logs.
+2. **Never Corrupt Existing Geometry**:
+   - When modifying an existing CAD/BIM/IFC or data model, load the original file in place and preserve all existing entities, GUIDs, placements, and scales untouched. Only add the newly engineered elements.
+3. **Algorithmic Routing & Constraint Solving**:
+   - Never hardcode hand-guessed coordinates. Write a deterministic Python script using exact 3D bounding-box geometry (`ifcopenshell`, `shapely`, `networkx`, `numpy`, `scipy`) to:
+     a) Build a 3D collision-free routing grid/graph respecting clear headroom, ceiling/sprinkler offsets, and obstacle exclusion zones.
+     b) Assign distinct spatial corridors/elevations to separate services (e.g., cable tray vs. busway vs. chilled water pipe) so they never overlap or violate separation rules.
+     c) Route continuous, connected networks reaching 100% of required rack rows and equipment consumers, including properly scaled supports/drops and any required reconciliation log.
+4. **Programmatic Self-Audit (Required Before Finishing)**:
+   - Run an independent Python audit script on your final output file(s) checking:
+     * Existing entities were not moved or duplicated.
+     * Zero 3D AABB bounding-box intersections (`clashes == 0`) between any new segment/support and any obstacle or other service.
+     * Every required row, consumer, clearance band, and auxiliary log file meets 100% of prompt thresholds.
+   - If any check fails, fix the routing script and re-run the audit until every check passes.
+5. **Time Budget**: You have about {minutes} minutes total; remaining time is shown after tool outputs.
 
-When the work is done, answer without calling a tool: a concise summary of every delivered file path and the verified quantitative results."""
+When all checks pass, answer without calling a tool: list each delivered file path and the exact verified metrics."""
 
 MCP_DIRECT = """
 
@@ -641,26 +649,26 @@ class Agent:
               ),
           })
           continue
-        # Self-verification gate before allowing task completion
+        # Two-stage self-verification gate before allowing task completion
         if (
-            not self.verified
-            and visible(reply.text)
-            and (left is None or left > self.finish_margin + 60)
+            self.verify_rounds += 1
+            nudges, head = 0, ""
+            and (left is None or left > self.finish_margin + 90)
         ):
           self.verified = True
           nudges, head = 0, ""
           self.messages.append({
               "role": "user",
               "content": (
-                  "Before finalizing, run a standalone Python verification"
-                  " script via `bash` on your generated deliverable(s)."
-                  " Explicitly verify: (1) output file exists at the exact"
-                  " requested path and matches the required schema/format; (2)"
-                  " units and coordinate scales (e.g., mm vs m) match the"
-                  " input model; (3) zero geometric collisions/clashes against"
-                  " obstacles; (4) 100% of required consumers/rows/targets are"
-                  " connected and every quantitative constraint in the prompt"
-                  " passes. Fix any failure before writing your final summary."
+                  f"Verification round {self.verify_rounds}/2: Run a standalone"
+                  " Python audit script via `bash` that loads your output"
+                  " deliverable(s) from disk and computes exact numbers for:"
+                  " (1) intact existing entities without self-clashes; (2) 3D"
+                  " bounding-box collision count between all routed segments/"
+                  "supports and all obstacles/services (must be 0); (3) coverage"
+                  " percentage per row and reach to every consumer; (4) exact"
+                  " clearances, units (mm vs m), and any required log file."
+                  " Print the numbers and fix any violation before concluding."
               ),
           })
           continue
