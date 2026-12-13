@@ -121,10 +121,11 @@ Mandatory Engineering Workflow:
      c) Route continuous, connected networks reaching 100% of required rack rows and equipment consumers, including properly scaled supports/drops and any required reconciliation log.
 4. **Programmatic Self-Audit (Required Before Finishing)**:
    - Run an independent Python audit script on your final output file(s) checking:
-     * Existing entities were not moved or duplicated.
+     * Formal schema validity: for `.ifc` files, run `ifcopenshell.validate` (every `IfcProduct` with a `Representation` MUST have a non-null `IfcLocalPlacement` `ObjectPlacement`, and all spatial containment relations must be valid) with 0 schema errors.
+     * Existing entities were not moved, stripped of `ObjectPlacement`, or duplicated.
      * Zero 3D AABB bounding-box intersections (`clashes == 0`) between any new segment/support and any obstacle or other service.
      * Every required row, consumer, clearance band, and auxiliary log file meets 100% of prompt thresholds.
-   - If any check fails, fix the routing script and re-run the audit until every check passes.
+   - If any check fails, fix the script and re-run the audit until every check passes.
 5. **Time Budget**: You have about {minutes} minutes total; remaining time is shown after tool outputs.
 
 When all checks pass, answer without calling a tool: list each delivered file path and the exact verified metrics."""
