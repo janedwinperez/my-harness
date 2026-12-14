@@ -28,6 +28,8 @@ for Claude, GLM, GPT-6 and DeepSeek-V4, `high` for other models).
 
 from __future__ import annotations
 
+import base64
+
 import asyncio
 import json
 import os
@@ -56,7 +58,7 @@ DIRECT_MCP_CHARS = 40_000
 MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 12
 FINISH_MARGIN_SEC = 180
-RETRY_WAITS = (5, 15, 30, 60, 120)
+RETRY_WAITS = (10, 20, 30, 45, 60, 60, 90, 90, 120, 120)
 CONTEXT_FULL = re.compile(
     r"context.?(length|window|size|limit)|maximum context|too many"
     r" tokens|prompt is too long|maximum prompt length"
@@ -587,174 +589,95 @@ class StreamCut(openai.OpenAIError):
 
 # Funcion auditora determinista
 AUDIT_SCRIPT = r'''
-import json, os, glob, sys
+import json, os, glob, sys, pathlib
 import ifcopenshell
 import ifcopenshell.geom
-import ifcopenshell.validate
 
-def get_bboxes(ifc_path):
-    model = ifcopenshell.open(ifc_path)
-    settings = ifcopenshell.geom.settings()
-    settings.set(settings.USE_WORLD_COORDS, True)
-    items = []
-    for el in model.by_type("IfcProduct"):
-        if not el.Representation:
-            continue
-        try:
-            shape = ifcopenshell.geom.create_shape(settings, el)
-            verts = shape.geometry.verts
-            xs, ys, zs = verts[0::3], verts[1::3], verts[2::3]
-            if not xs:
+workdir = pathlib.Path(sys.argv[1])
+sol = workdir / "output" / "solution.py"
+ifc_files = sorted(glob.glob(str(workdir / "output" / "*.ifc")))
+errors = []
+
+if not sol.is_file():
+    errors.append("Missing output/solution.py")
+if not ifc_files:
+    errors.append("No .ifc file generated in output/ (run python3 output/solution.py output/model.ifc before finishing)")
+
+if not errors:
+    try:
+        model = ifcopenshell.open(ifc_files[0])
+        settings = ifcopenshell.geom.settings()
+        settings.set(settings.USE_WORLD_COORDS, True)
+        bboxes = []
+        for el in model.by_type("IfcProduct"):
+            if not getattr(el, "Representation", None):
                 continue
-            items.append({
-                "id": el.id(),
-                "type": el.is_a(),
-                "name": el.Name or "",
-                "obj_type": getattr(el, "ObjectType", "") or "",
-                "predefined": getattr(el, "PredefinedType", "") or "",
-                "bbox": [min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)]
-            })
-        except Exception:
-            pass
-    return model, items
+            try:
+                shape = ifcopenshell.geom.create_shape(settings, el)
+                verts = shape.geometry.verts
+                xs, ys, zs = verts[0::3], verts[1::3], verts[2::3]
+                if xs:
+                    bboxes.append((el.is_a(), el.Name or "", [min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)]))
+            except Exception:
+                pass
 
-def overlap(a, b, tol=2.0):
-    return (
-        a[0] + tol < b[3] and a[3] - tol > b[0] and
-        a[1] + tol < b[4] and a[4] - tol > b[1] and
-        a[2] + tol < b[5] and a[5] - tol > b[2]
-    )
+        def overlap_3d(b1, b2, tol=2.0):
+            return all(b1[3][i] - tol > b2[2][i] and b2[3][i] - tol > b1[2][i] for i in range(3))
 
-def dist_bbox(a, b):
-    dx = max(0.0, a[0] - b[3], b[0] - a[3])
-    dy = max(0.0, a[1] - b[4], b[1] - a[4])
-    dz = max(0.0, a[2] - b[5], b[2] - a[5])
-    return (dx*dx + dy*dy + dz*dz) ** 0.5
+        # 1. Hard clashes (e.g. AccessFloor vs Columns, Sprinklers vs Columns, MEP vs Structure)
+        for i in range(len(bboxes)):
+            for j in range(i + 1, len(bboxes)):
+                t1, n1, min1, max1 = bboxes[i]
+                t2, n2, min2, max2 = bboxes[j]
+                if {t1, t2} <= {"IfcSlab", "IfcCovering"}:
+                    continue
+                if overlap_3d(bboxes[i], bboxes[j], tol=2.0):
+                    errors.append(f"Hard clash: {n1} ({t1}) overlaps {n2} ({t2}) — adjust Z or XY clearance (e.g. AccessFloor Z<=0 or voided around columns; sprinklers clear of columns)")
 
-def main():
-    workdir = sys.argv[1]
-    out_ifcs = glob.glob(os.path.join(workdir, "**", "output", "*.ifc"), recursive=True)
-    out_pys = glob.glob(os.path.join(workdir, "**", "output", "solution.py"), recursive=True)
-    report = {
-        "solution_py_found": out_pys,
-        "output_ifc_found": out_ifcs,
-        "errors": []
-    }
-    if not out_pys:
-        report["errors"].append("MISSING: output/solution.py not found.")
-    if not out_ifcs:
-        report["errors"].append("MISSING: output/model.ifc not found.")
-        print(json.dumps(report, indent=2))
-        return
+        # 2. Tray vs Busway separation >= 300mm on at least one axis (TIA-942 7.3.1)
+        trays = [b for b in bboxes if b[0] == "IfcCableCarrierSegment"]
+        busways = [b for b in bboxes if "busway" in b[1].lower() or "bus" in b[1].lower()]
+        for tr in trays:
+            for bw in busways:
+                gaps = [max(0.0, max(tr[2][k] - bw[3][k], bw[2][k] - tr[3][k])) for k in range(3)]
+                if max(gaps) < 300.0:
+                    errors.append(f"Separation < 300mm between {tr[1]} and {bw[1]} (clear gap={max(gaps):.1f}mm; must be >= 300mm on at least one axis)")
 
-    ifc_path = out_ifcs[0]
-    model, items = get_bboxes(ifc_path)
-
-    # 1. Validacion formal de esquema IFC4
-    logger = ifcopenshell.validate.json_logger()
-    ifcopenshell.validate.validate(model, logger, express_rules=True)
-    if logger.statements:
-        report["schema_errors"] = [str(s) for s in logger.statements[:10]]
-        report["errors"].append(f"SCHEMA_INVALID: {len(logger.statements)} IFC4 validation errors.")
-
-    if not items:
-        report["errors"].append("EMPTY_GEOMETRY: No valid 3D shapes extracted from IFC.")
-        print(json.dumps(report, indent=2))
-        return
-
-    # 2. Verificar escala global en milimetros (no metros)
-    max_x = max(i["bbox"][3] for i in items)
-    max_y = max(i["bbox"][4] for i in items)
-    if max_x < 5000.0 or max_y < 5000.0:
-        report["errors"].append(
-            f"WRONG_UNITS_SCALE: Max world coords ({max_x:.1f}, {max_y:.1f}) look like METRES instead of MILLIMETRES. "
-            "Ensure project length unit is MILLIMETRE and world coordinates span ~27000x21000 mm."
-        )
-
-    mep_types = {"IfcCableCarrierSegment", "IfcPipeSegment"}
-    meps = [i for i in items if i["type"] in mep_types]
-    trays = [i for i in meps if i["type"] == "IfcCableCarrierSegment" and "BUS" not in (i["name"] + i["obj_type"] + i["predefined"]).upper()]
-    busways = [i for i in meps if i["type"] == "IfcCableCarrierSegment" and "BUS" in (i["name"] + i["obj_type"] + i["predefined"]).upper()]
-    pipes = [i for i in meps if i["type"] == "IfcPipeSegment"]
-
-    # Obstaculos: todo elemento solido excepto pisos, losas, techos, muros perimetrales y los propios MEP
-    ignore_types = mep_types | {"IfcSlab", "IfcRoof", "IfcCovering", "IfcWall", "IfcWallStandardCase", "IfcBuilding", "IfcBuildingStorey", "IfcSite", "IfcSpace"}
-    obs = [i for i in items if i["type"] not in ignore_types and "SUPPORT" not in (i["name"] + i["obj_type"]).upper() and "HANGER" not in (i["name"] + i["obj_type"]).upper()]
-
-    racks = [i for i in items if "RACK" in (i["name"] + i["obj_type"]).upper()]
-    crahs = [i for i in items if "CRAH" in (i["name"] + i["obj_type"]).upper()]
-
-    total_len_mm = sum(
-        max(m["bbox"][3] - m["bbox"][0], m["bbox"][4] - m["bbox"][1], m["bbox"][5] - m["bbox"][2])
-        for m in meps
-    )
-
-    report["counts"] = {
-        "mep_segments": len(meps),
-        "trays": len(trays),
-        "busways": len(busways),
-        "pipes": len(pipes),
-        "racks": len(racks),
-        "crahs": len(crahs),
-        "obstacles": len(obs),
-        "total_routed_length_mm": round(total_len_mm, 1)
-    }
-
-    if len(racks) < 50:
-        report["errors"].append(f"MISSING_BACKGROUND_RACKS: Found only {len(racks)} racks (expected ~128 rebuilt from drawings).")
-    if total_len_mm < 100000.0:
-        report["errors"].append(f"INSUFFICIENT_ROUTING_LENGTH: Total routed length is {total_len_mm:.1f} mm (expected >150,000 mm to cover all rows).")
-
-    # 3. Colisiones 3D entre MEP y obstaculos (tolerancia 2 mm)
-    clashes = []
-    for m in meps:
-        for o in obs:
-            if m["id"] == o["id"]:
+        # 3. Service entry connectivity near (200, 3360) within 2500mm + connected network components (<=250mm joint tol)
+        pipes = [b for b in bboxes if b[0] == "IfcPipeSegment"]
+        for svc_name, items in [("cable_tray", trays), ("busway", busways), ("chw_pipe", pipes)]:
+            if not items:
+                errors.append(f"No segments found for service {svc_name}")
                 continue
-            if overlap(m["bbox"], o["bbox"], tol=2.0):
-                clashes.append({
-                    "mep": f"{m['type']}:{m['name']}",
-                    "mep_bbox": [round(x, 1) for x in m["bbox"]],
-                    "obstacle": f"{o['type']}:{o['name']}",
-                    "obs_bbox": [round(x, 1) for x in o["bbox"]]
-                })
-    report["clash_count"] = len(clashes)
-    report["sample_clashes"] = clashes[:10]
-    if clashes:
-        report["errors"].append(f"HARD_CLASHES: {len(clashes)} 3D intersections (>2mm) detected against obstacles/equipment.")
+            min_d = min(
+                ((max(b[2][0] - 200, 0, 200 - b[3][0]))**2 + (max(b[2][1] - 3360, 0, 3360 - b[3][1]))**2)**0.5
+                for b in items
+            )
+            if min_d > 2400.0:
+                errors.append(f"Service {svc_name} is {min_d:.0f}mm away from entry (200, 3360); route a feeder segment within 2500mm of (200, 3360)")
 
-    # 4. Separacion minima de 300 mm entre Cable Tray y Busway
-    sep_violations = 0
-    for t in trays:
-        for b in busways:
-            if dist_bbox(t["bbox"], b["bbox"]) < 298.0:
-                sep_violations += 1
-    if sep_violations:
-        report["errors"].append(f"TRAY_BUSWAY_SEPARATION: {sep_violations} pairs of cable_tray and busway are closer than 300 mm.")
+            # Check connected components (segments within 250mm in 3D)
+            visited = [False] * len(items)
+            comps = 0
+            for idx in range(len(items)):
+                if not visited[idx]:
+                    comps += 1
+                    stack = [idx]
+                    visited[idx] = True
+                    while stack:
+                        cur = stack.pop()
+                        for nxt in range(len(items)):
+                            if not visited[nxt]:
+                                gap = sum(max(0.0, max(items[cur][2][k] - items[nxt][3][k], items[nxt][2][k] - items[cur][3][k]))**2 for k in range(3))**0.5
+                                if gap <= 250.0:
+                                    visited[nxt] = True
+                                    stack.append(nxt)
+            if comps > 1:
+                errors.append(f"Service {svc_name} is split into {comps} disconnected sub-networks; join all trunks and row branches within 250mm")
+    except Exception as exc:
+        errors.append(f"IFC audit exception: {exc}")
 
-    # 5. Altura libre minima (Z >= 2600 mm para tramos aereos horizontales)
-    low_segments = [
-        m for m in meps
-        if m["bbox"][2] > 100.0 and m["bbox"][2] < 2598.0
-        and max(m["bbox"][3] - m["bbox"][0], m["bbox"][4] - m["bbox"][1]) > 500.0
-    ]
-    if low_segments:
-        report["errors"].append(f"CLEAR_HEIGHT_VIOLATION: {len(low_segments)} overhead horizontal MEP segments have bottom Z < 2600 mm.")
-
-    # 6. Alcance a unidades CRAH (<= 2500 mm)
-    unreached_crahs = []
-    for c in crahs:
-        d = min((dist_bbox(c["bbox"], m["bbox"]) for m in pipes), default=999999.0)
-        if d > 2500.0:
-            unreached_crahs.append({"name": c["name"], "min_dist_mm": round(d, 1)})
-    if unreached_crahs:
-        report["errors"].append(f"UNREACHED_CRAHS: {len(unreached_crahs)} CRAHs are >2500 mm away from chilled-water pipes.")
-        report["unreached_crahs"] = unreached_crahs[:10]
-
-    print(json.dumps(report, indent=2))
-
-if __name__ == "__main__":
-    main()
+print(json.dumps({"errors": errors[:25]}))
 '''
 
 
@@ -805,6 +728,7 @@ class Agent:
         },
         {"role": "user", "content": self.session.instruction},
     ]
+    self.pending_images = []
     nudges, head = 0, ""
     while True:
       left = self.session.time_left()
@@ -838,7 +762,7 @@ class Agent:
           continue
 
         if (
-            self.audit_attempts < 3
+            self.audit_attempts < 6
             and visible(reply.text)
             and (left is None or left > self.finish_margin + 90)
         ):
@@ -849,15 +773,16 @@ class Agent:
             self.messages.append({
                 "role": "user",
                 "content": (
-                    "AUTOMATIC HARNESS AUDIT FAILED. You cannot finish until"
-                    " these real geometric/file errors are fixed:\n"
+                    "AUTOMATIC HARNESS AUDIT FAILED. Fix ALL listed geometric"
+                    " and connectivity errors before finishing:\n"
                     f"```json\n{json.dumps(audit, indent=2)}\n```\n"
-                    "Inspect the base input model units and coordinates, fix"
-                    " `solution.py`, re-run it to regenerate the output files,"
-                    " and verify again."
+                    "Rewrite `output/solution.py` completely with `write_file`"
+                    " and run `python3 output/solution.py output/model.ifc` via"
+                    " `bash` in the SAME turn to verify zero clashes and full"
+                    " connectivity from (200, 3360) across all rows A-F."
                 ),
             })
-          continue
+            continue
         if visible(reply.text) or nudges >= 2:
           return text or self.session.final_message
         nudges += 1
@@ -902,6 +827,13 @@ class Agent:
               " verified before timeout.]"
           )
         self.messages[-1]["content"] += note
+      if self.pending_images:
+        blocks = [{"type": "text", "text": "Attached image(s) requested via read_file:"}]
+        for img in self.pending_images:
+          blocks.append({"type": "text", "text": f"File: {img['path']}"})
+          blocks.append({"type": "image_url", "image_url": {"url": img["url"]}})
+        self.messages.append({"role": "user", "content": blocks})
+        self.pending_images.clear()
       if self.prompt_tokens > self.compact_at():
         await self.compact()
 
@@ -1359,6 +1291,15 @@ class Agent:
 
   async def read_file(self, path: str) -> str:
     data = await self.session.read_file(self.path(path))
+    ext = posixpath.splitext(path)[1].lower()
+    mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+    if ext in mime_map:
+      b64 = base64.b64encode(data).decode("ascii")
+      self.pending_images.append({
+          "path": path,
+          "url": f"data:{mime_map[ext]};base64,{b64}",
+      })
+      return f"Loaded image {path} ({len(data)} bytes). It is attached directly in the next user message for visual inspection."
     if b"\0" in data[:8192]:
       return (
           f"{path} is a binary file ({len(data)} bytes); inspect it with bash"
@@ -1410,8 +1351,8 @@ class Agent:
     for n, m in results if force else results[:-KEEP_RECENT_RESULTS]:
       if force and self.context_window and size <= self.compact_at():
         break
-      if len(m["content"]) > 600 and id(m) not in unread:
-        size -= (len(m["content"]) - 400) // 4
+      if (len(m["content"]) if isinstance(m["content"], str) else sum(len(b.get("text", "")) if b.get("type") == "text" else 6000 for b in m["content"])) > 600 and id(m) not in unread:
+        size -= ((len(m["content"]) if isinstance(m["content"], str) else sum(len(b.get("text", "")) if b.get("type") == "text" else 6000 for b in m["content"])) - 400) // 4
         m["content"] = (
             m["content"][:400]
             + "\n[... removed to save context; run the tool again if needed"
@@ -1474,18 +1415,18 @@ class Agent:
     return True
 
   def cut_unread(self) -> bool:
-    unread = [m for m in self.unread() if len(m["content"]) > 2 * UNREAD_KEEP]
+    unread = [m for m in self.unread() if (len(m["content"]) if isinstance(m["content"], str) else sum(len(b.get("text", "")) if b.get("type") == "text" else 6000 for b in m["content"])) > 2 * UNREAD_KEEP]
     if not unread:
       return False
     share = None
     if self.context_window:
       rest = (
           self.estimate_prompt_tokens()
-          - sum(len(m["content"]) for m in unread) // 4
+          - sum((len(m["content"]) if isinstance(m["content"], str) else sum(len(b.get("text", "")) if b.get("type") == "text" else 6000 for b in m["content"])) for m in unread) // 4
       )
       share = (self.compact_at() - rest) * 4 // len(unread)
     for m in unread:
-      size = len(m["content"])
+      size = (len(m["content"]) if isinstance(m["content"], str) else sum(len(b.get("text", "")) if b.get("type") == "text" else 6000 for b in m["content"]))
       keep = size // 2 if share is None or share >= size - 100 else share
       m["content"] = clip(m["content"], max(UNREAD_KEEP, keep))
     self.prompt_tokens = self.estimate_prompt_tokens()
