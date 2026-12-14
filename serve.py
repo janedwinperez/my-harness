@@ -110,21 +110,24 @@ SYSTEM = """You are a principal physical-engineering agent working inside a Linu
 
 Mandatory Engineering Workflow:
 1. **Read & Inspect Everything First**:
-   - Read the entire task prompt and every file in {workdir} (including any helper scripts, schemas, or reference docs).
-   - Write a short Python inspection script to inspect the input model: verify exact units (mm vs m), global bounding boxes, existing elements (racks, columns, CRAH/PDU units, sprinklers), and required output filenames/logs.
-2. **Never Corrupt Existing Geometry**:
-   - When modifying an existing CAD/BIM/IFC or data model, load the original file in place and preserve all existing entities, GUIDs, placements, and scales untouched. Only add the newly engineered elements.
+   - Read the entire task prompt and list all files in {workdir} and `input/`.
+   - **If inputs are drawing images (`input/*.png`)**: You MUST visually inspect every drawing sheet (plan, section, schedules, MEP, sprinkler grid) using `read_file` (or multimodal image inspection) to extract exact grid coordinates, room dimensions, equipment schedules, service entry coordinates, section elevations, and code clearances before writing any geometry code.
+   - **If inputs include an existing CAD/BIM/IFC model**: Write a short Python inspection script to inspect exact units (mm vs m), global bounding boxes, existing elements (racks, columns, CRAH/PDU units, sprinklers), and required output filenames/logs.
+2. **Respect Units & Geometry Contract (Zero Unit Mixing)**:
+   - When modifying an existing IFC file, load it in place and preserve all existing entities, GUIDs, placements, and scales untouched.
+   - When rebuilding a facility from drawings in IFC4 (`ifcopenshell`), check the required project unit contract carefully: ensure `IfcUnitAssignment` and `IfcLocalPlacement` transforms produce exact **millimetre (`mm`)** world coordinates when evaluated with `ifcopenshell.geom` (`USE_WORLD_COORDS=True`, e.g., ~27,000 × 21,000 × 4,000 mm, never 27 × 21 × 4).
+   - Never overlap rebuilt background elements (columns, racks, CRAHs, PDUs, access floor, containment, sprinklers) with each other or with routed MEP services.
 3. **Algorithmic Routing & Constraint Solving**:
    - Never hardcode hand-guessed coordinates. Write a deterministic Python script using exact 3D bounding-box geometry (`ifcopenshell`, `shapely`, `networkx`, `numpy`, `scipy`) to:
-     a) Build a 3D collision-free routing grid/graph respecting clear headroom, ceiling/sprinkler offsets, and obstacle exclusion zones.
-     b) Assign distinct spatial corridors/elevations to separate services (e.g., cable tray vs. busway vs. chilled water pipe) so they never overlap or violate separation rules.
-     c) Route continuous, connected networks reaching 100% of required rack rows and equipment consumers, including properly scaled supports/drops and any required reconciliation log.
+     a) Build a 3D collision-free routing grid/graph respecting minimum headroom (e.g., Z >= 2600 mm), sprinkler deflector clearances (e.g., >= 460 mm), PDU dedicated zones, and structural/equipment exclusion zones.
+     b) Assign distinct spatial corridors/elevations to separate services (`cable_tray` vs. `busway` vs. `chw_pipe`) so they maintain required axis separation (e.g., >= 300 mm between tray and busway) and never intersect.
+     c) Route continuous, connected networks starting directly at each service entry point and reaching >= 80–100% of all required rack rows and perimeter equipment consumers (such as CRAHs), including properly scaled supports/drops and any required reconciliation log.
 4. **Programmatic Self-Audit (Required Before Finishing)**:
    - Run an independent Python audit script on your final output file(s) checking:
-     * Formal schema validity: for `.ifc` files, run `ifcopenshell.validate` (every `IfcProduct` with a `Representation` MUST have a non-null `IfcLocalPlacement` `ObjectPlacement`, and all spatial containment relations must be valid) with 0 schema errors.
-     * Existing entities were not moved, stripped of `ObjectPlacement`, or duplicated.
-     * Zero 3D AABB bounding-box intersections (`clashes == 0`) between any new segment/support and any obstacle or other service.
-     * Every required row, consumer, clearance band, and auxiliary log file meets 100% of prompt thresholds.
+     * Formal schema validity: for `.ifc` files, run `ifcopenshell.validate` with `express_rules=True` (every `IfcProduct` with a `Representation` MUST have a non-null `IfcLocalPlacement` `ObjectPlacement`, and all spatial containment relations must be valid) with 0 schema errors.
+     * Global world coordinates (`USE_WORLD_COORDS=True`) are in true millimetres (`mm`) and match the drawing dimensions.
+     * Zero 3D AABB bounding-box intersections (`clashes == 0`, tolerance 2 mm) between any MEP segment/support and any obstacle, equipment, or other service.
+     * Every service connects to its entry point, covers every required row, reaches every consumer within tolerance, obeys all clearance/separation rules, and writes all required outputs (`output/solution.py`, `output/model.ifc`, and any auxiliary JSON log).
    - If any check fails, fix the script and re-run the audit until every check passes.
 5. **Time Budget**: You have about {minutes} minutes total; remaining time is shown after tool outputs.
 
@@ -582,6 +585,179 @@ class StreamCut(openai.OpenAIError):
   pass
 
 
+# Funcion auditora determinista
+AUDIT_SCRIPT = r'''
+import json, os, glob, sys
+import ifcopenshell
+import ifcopenshell.geom
+import ifcopenshell.validate
+
+def get_bboxes(ifc_path):
+    model = ifcopenshell.open(ifc_path)
+    settings = ifcopenshell.geom.settings()
+    settings.set(settings.USE_WORLD_COORDS, True)
+    items = []
+    for el in model.by_type("IfcProduct"):
+        if not el.Representation:
+            continue
+        try:
+            shape = ifcopenshell.geom.create_shape(settings, el)
+            verts = shape.geometry.verts
+            xs, ys, zs = verts[0::3], verts[1::3], verts[2::3]
+            if not xs:
+                continue
+            items.append({
+                "id": el.id(),
+                "type": el.is_a(),
+                "name": el.Name or "",
+                "obj_type": getattr(el, "ObjectType", "") or "",
+                "predefined": getattr(el, "PredefinedType", "") or "",
+                "bbox": [min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)]
+            })
+        except Exception:
+            pass
+    return model, items
+
+def overlap(a, b, tol=2.0):
+    return (
+        a[0] + tol < b[3] and a[3] - tol > b[0] and
+        a[1] + tol < b[4] and a[4] - tol > b[1] and
+        a[2] + tol < b[5] and a[5] - tol > b[2]
+    )
+
+def dist_bbox(a, b):
+    dx = max(0.0, a[0] - b[3], b[0] - a[3])
+    dy = max(0.0, a[1] - b[4], b[1] - a[4])
+    dz = max(0.0, a[2] - b[5], b[2] - a[5])
+    return (dx*dx + dy*dy + dz*dz) ** 0.5
+
+def main():
+    workdir = sys.argv[1]
+    out_ifcs = glob.glob(os.path.join(workdir, "**", "output", "*.ifc"), recursive=True)
+    out_pys = glob.glob(os.path.join(workdir, "**", "output", "solution.py"), recursive=True)
+    report = {
+        "solution_py_found": out_pys,
+        "output_ifc_found": out_ifcs,
+        "errors": []
+    }
+    if not out_pys:
+        report["errors"].append("MISSING: output/solution.py not found.")
+    if not out_ifcs:
+        report["errors"].append("MISSING: output/model.ifc not found.")
+        print(json.dumps(report, indent=2))
+        return
+
+    ifc_path = out_ifcs[0]
+    model, items = get_bboxes(ifc_path)
+
+    # 1. Validacion formal de esquema IFC4
+    logger = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(model, logger, express_rules=True)
+    if logger.statements:
+        report["schema_errors"] = [str(s) for s in logger.statements[:10]]
+        report["errors"].append(f"SCHEMA_INVALID: {len(logger.statements)} IFC4 validation errors.")
+
+    if not items:
+        report["errors"].append("EMPTY_GEOMETRY: No valid 3D shapes extracted from IFC.")
+        print(json.dumps(report, indent=2))
+        return
+
+    # 2. Verificar escala global en milimetros (no metros)
+    max_x = max(i["bbox"][3] for i in items)
+    max_y = max(i["bbox"][4] for i in items)
+    if max_x < 5000.0 or max_y < 5000.0:
+        report["errors"].append(
+            f"WRONG_UNITS_SCALE: Max world coords ({max_x:.1f}, {max_y:.1f}) look like METRES instead of MILLIMETRES. "
+            "Ensure project length unit is MILLIMETRE and world coordinates span ~27000x21000 mm."
+        )
+
+    mep_types = {"IfcCableCarrierSegment", "IfcPipeSegment"}
+    meps = [i for i in items if i["type"] in mep_types]
+    trays = [i for i in meps if i["type"] == "IfcCableCarrierSegment" and "BUS" not in (i["name"] + i["obj_type"] + i["predefined"]).upper()]
+    busways = [i for i in meps if i["type"] == "IfcCableCarrierSegment" and "BUS" in (i["name"] + i["obj_type"] + i["predefined"]).upper()]
+    pipes = [i for i in meps if i["type"] == "IfcPipeSegment"]
+
+    # Obstaculos: todo elemento solido excepto pisos, losas, techos, muros perimetrales y los propios MEP
+    ignore_types = mep_types | {"IfcSlab", "IfcRoof", "IfcCovering", "IfcWall", "IfcWallStandardCase", "IfcBuilding", "IfcBuildingStorey", "IfcSite", "IfcSpace"}
+    obs = [i for i in items if i["type"] not in ignore_types and "SUPPORT" not in (i["name"] + i["obj_type"]).upper() and "HANGER" not in (i["name"] + i["obj_type"]).upper()]
+
+    racks = [i for i in items if "RACK" in (i["name"] + i["obj_type"]).upper()]
+    crahs = [i for i in items if "CRAH" in (i["name"] + i["obj_type"]).upper()]
+
+    total_len_mm = sum(
+        max(m["bbox"][3] - m["bbox"][0], m["bbox"][4] - m["bbox"][1], m["bbox"][5] - m["bbox"][2])
+        for m in meps
+    )
+
+    report["counts"] = {
+        "mep_segments": len(meps),
+        "trays": len(trays),
+        "busways": len(busways),
+        "pipes": len(pipes),
+        "racks": len(racks),
+        "crahs": len(crahs),
+        "obstacles": len(obs),
+        "total_routed_length_mm": round(total_len_mm, 1)
+    }
+
+    if len(racks) < 50:
+        report["errors"].append(f"MISSING_BACKGROUND_RACKS: Found only {len(racks)} racks (expected ~128 rebuilt from drawings).")
+    if total_len_mm < 100000.0:
+        report["errors"].append(f"INSUFFICIENT_ROUTING_LENGTH: Total routed length is {total_len_mm:.1f} mm (expected >150,000 mm to cover all rows).")
+
+    # 3. Colisiones 3D entre MEP y obstaculos (tolerancia 2 mm)
+    clashes = []
+    for m in meps:
+        for o in obs:
+            if m["id"] == o["id"]:
+                continue
+            if overlap(m["bbox"], o["bbox"], tol=2.0):
+                clashes.append({
+                    "mep": f"{m['type']}:{m['name']}",
+                    "mep_bbox": [round(x, 1) for x in m["bbox"]],
+                    "obstacle": f"{o['type']}:{o['name']}",
+                    "obs_bbox": [round(x, 1) for x in o["bbox"]]
+                })
+    report["clash_count"] = len(clashes)
+    report["sample_clashes"] = clashes[:10]
+    if clashes:
+        report["errors"].append(f"HARD_CLASHES: {len(clashes)} 3D intersections (>2mm) detected against obstacles/equipment.")
+
+    # 4. Separacion minima de 300 mm entre Cable Tray y Busway
+    sep_violations = 0
+    for t in trays:
+        for b in busways:
+            if dist_bbox(t["bbox"], b["bbox"]) < 298.0:
+                sep_violations += 1
+    if sep_violations:
+        report["errors"].append(f"TRAY_BUSWAY_SEPARATION: {sep_violations} pairs of cable_tray and busway are closer than 300 mm.")
+
+    # 5. Altura libre minima (Z >= 2600 mm para tramos aereos horizontales)
+    low_segments = [
+        m for m in meps
+        if m["bbox"][2] > 100.0 and m["bbox"][2] < 2598.0
+        and max(m["bbox"][3] - m["bbox"][0], m["bbox"][4] - m["bbox"][1]) > 500.0
+    ]
+    if low_segments:
+        report["errors"].append(f"CLEAR_HEIGHT_VIOLATION: {len(low_segments)} overhead horizontal MEP segments have bottom Z < 2600 mm.")
+
+    # 6. Alcance a unidades CRAH (<= 2500 mm)
+    unreached_crahs = []
+    for c in crahs:
+        d = min((dist_bbox(c["bbox"], m["bbox"]) for m in pipes), default=999999.0)
+        if d > 2500.0:
+            unreached_crahs.append({"name": c["name"], "min_dist_mm": round(d, 1)})
+    if unreached_crahs:
+        report["errors"].append(f"UNREACHED_CRAHS: {len(unreached_crahs)} CRAHs are >2500 mm away from chilled-water pipes.")
+        report["unreached_crahs"] = unreached_crahs[:10]
+
+    print(json.dumps(report, indent=2))
+
+if __name__ == "__main__":
+    main()
+'''
+
+
 class Agent:
 
   def __init__(self, session: taskbridge.Session):
@@ -597,8 +773,18 @@ class Agent:
     self.effort = {"reasoning_effort": EFFORT}
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
-    self.verified = False
+    self.audit_attempts = 0 
+    #self.verified = False
     self.recent_calls: list[str] = []
+    
+  async def run_deterministic_audit(self) -> dict[str, Any]:
+    cmd = f"python3 -c {json.dumps(AUDIT_SCRIPT)} {json.dumps(self.session.workdir)}"
+    res = await self.session.exec(cmd, 60)
+    try:
+      return json.loads(res.get("output", "{}"))
+    except json.JSONDecodeError:
+      return {"errors": [f"Audit script failed: {res.get('output', '')[:500]}"]}
+
 
   async def run(self) -> str:
     mcp = await self.connect_mcp()
@@ -650,28 +836,27 @@ class Agent:
               ),
           })
           continue
-        # Two-stage self-verification gate before allowing task completion
+
         if (
-            self.verify_rounds < 2
+            self.audit_attempts < 3
             and visible(reply.text)
             and (left is None or left > self.finish_margin + 90)
         ):
-          self.verify_rounds += 1
-          nudges, head = 0, ""
-          self.messages.append({
-              "role": "user",
-              "content": (
-                  f"Verification round {self.verify_rounds}/2: Run a standalone"
-                  " Python audit script via `bash` that loads your output"
-                  " deliverable(s) from disk and computes exact numbers for:"
-                  " (1) intact existing entities without self-clashes; (2) 3D"
-                  " bounding-box collision count between all routed segments/"
-                  "supports and all obstacles/services (must be 0); (3) coverage"
-                  " percentage per row and reach to every consumer; (4) exact"
-                  " clearances, units (mm vs m), and any required log file."
-                  " Print the numbers and fix any violation before concluding."
-              ),
-          })
+          audit = await self.run_deterministic_audit()
+          if audit.get("errors"):
+            self.audit_attempts += 1
+            nudges, head = 0, ""
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "AUTOMATIC HARNESS AUDIT FAILED. You cannot finish until"
+                    " these real geometric/file errors are fixed:\n"
+                    f"```json\n{json.dumps(audit, indent=2)}\n```\n"
+                    "Inspect the base input model units and coordinates, fix"
+                    " `solution.py`, re-run it to regenerate the output files,"
+                    " and verify again."
+                ),
+            })
           continue
         if visible(reply.text) or nudges >= 2:
           return text or self.session.final_message
