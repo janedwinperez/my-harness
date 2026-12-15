@@ -12,25 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tool-calling harness for any OpenAI-compatible model endpoint.
+"""Multi-discipline physical-engineering harness for PLEBench.
 
-Connects to `MODEL_BASE_URL` using `MODEL_API_KEY` and `MODEL_NAME`. The model
-works in the task container through four built-in tools (`bash`, `read_file`,
-`write_file`, `edit_file`) plus the task's own MCP tools, and finishes when it
-provides a complete answer without calling a tool. That answer becomes the final
-message. Calls go to the Chat Completions API, or to the Responses API for
-OpenAI's GPT-6 models (`RESPONSES_MODELS`).
-
-Optional environment variables: `MAX_OUTPUT_TOKENS` (default `32000`),
-`COMPACT_AT_TOKENS` (default `150000`), and `REASONING_EFFORT` (default `max`
-for Claude, GLM, GPT-6 and DeepSeek-V4, `high` for other models).
+Connects to `MODEL_BASE_URL` using `MODEL_API_KEY` and `MODEL_NAME`. Supports
+parallel tool calls, multimodal image inspection via `read_file`, MCP tool
+discovery/execution, and an adaptive deterministic self-audit loop across
+IFC/BIM, CAD, ZIP packages, and engineering calculation memos.
 """
 
 from __future__ import annotations
 
-import base64
-
 import asyncio
+import base64
 import json
 import os
 import posixpath
@@ -108,32 +101,35 @@ client = openai.AsyncOpenAI(
     timeout=900,
 )
 
-SYSTEM = """You are a principal physical-engineering agent working inside a Linux container. Your tools act inside it: bash (starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
+SYSTEM = """You are a principal physical-engineering agent working inside an isolated Linux container across Structural, Civil, Electrical, and Mechanical engineering tasks. Your tools act inside it: bash (starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
 
 Mandatory Engineering Workflow:
-1. **Read & Inspect Everything First**:
-   - Read the entire task prompt and list all files in {workdir} and `input/`.
-   - **If inputs are drawing images (`input/*.png`)**: You MUST visually inspect every drawing sheet (plan, section, schedules, MEP, sprinkler grid) using `read_file` (or multimodal image inspection) to extract exact grid coordinates, room dimensions, equipment schedules, service entry coordinates, section elevations, and code clearances before writing any geometry code.
-   - **If inputs include an existing CAD/BIM/IFC model**: Write a short Python inspection script to inspect exact units (mm vs m), global bounding boxes, existing elements (racks, columns, CRAH/PDU units, sprinklers), and required output filenames/logs.
-2. **Respect Units & Geometry Contract (Zero Unit Mixing)**:
-   - When modifying an existing IFC file, load it in place and preserve all existing entities, GUIDs, placements, and scales untouched.
-   - When rebuilding a facility from drawings in IFC4 (`ifcopenshell`), check the required project unit contract carefully: ensure `IfcUnitAssignment` and `IfcLocalPlacement` transforms produce exact **millimetre (`mm`)** world coordinates when evaluated with `ifcopenshell.geom` (`USE_WORLD_COORDS=True`, e.g., ~27,000 × 21,000 × 4,000 mm, never 27 × 21 × 4).
-   - Never overlap rebuilt background elements (columns, racks, CRAHs, PDUs, access floor, containment, sprinklers) with each other or with routed MEP services.
-3. **Algorithmic Routing & Constraint Solving**:
-   - Never hardcode hand-guessed coordinates. Write a deterministic Python script using exact 3D bounding-box geometry (`ifcopenshell`, `shapely`, `networkx`, `numpy`, `scipy`) to:
-     a) Build a 3D collision-free routing grid/graph respecting minimum headroom (e.g., Z >= 2600 mm), sprinkler deflector clearances (e.g., >= 460 mm), PDU dedicated zones, and structural/equipment exclusion zones.
-     b) Assign distinct spatial corridors/elevations to separate services (`cable_tray` vs. `busway` vs. `chw_pipe`) so they maintain required axis separation (e.g., >= 300 mm between tray and busway) and never intersect.
-     c) Route continuous, connected networks starting directly at each service entry point and reaching >= 80–100% of all required rack rows and perimeter equipment consumers (such as CRAHs), including properly scaled supports/drops and any required reconciliation log.
-4. **Programmatic Self-Audit (Required Before Finishing)**:
-   - Run an independent Python audit script on your final output file(s) checking:
-     * Formal schema validity: for `.ifc` files, run `ifcopenshell.validate` with `express_rules=True` (every `IfcProduct` with a `Representation` MUST have a non-null `IfcLocalPlacement` `ObjectPlacement`, and all spatial containment relations must be valid) with 0 schema errors.
-     * Global world coordinates (`USE_WORLD_COORDS=True`) are in true millimetres (`mm`) and match the drawing dimensions.
-     * Zero 3D AABB bounding-box intersections (`clashes == 0`, tolerance 2 mm) between any MEP segment/support and any obstacle, equipment, or other service.
-     * Every service connects to its entry point, covers every required row, reaches every consumer within tolerance, obeys all clearance/separation rules, and writes all required outputs (`output/solution.py`, `output/model.ifc`, and any auxiliary JSON log).
-   - If any check fails, fix the script and re-run the audit until every check passes.
+1. **Complete Workspace & Context Discovery (Turn 1)**:
+   - Read the entire task prompt carefully to identify the exact deliverable paths (e.g., `/filesystem/.../output/submission.zip`, `/app/files/.../model.ifc`, `output/solution.py`, reports/spreadsheets) and whether a comprehensive technical memo is required in your final message.
+   - In your first turn, inspect all relevant directories (`{workdir}`, `/filesystem`, `/app/files`, `/app/output`) and check any available MCP servers (documents, spreadsheets, email, CAD) so no project input, addendum, or review comment is missed.
+   - **Visual Inspection of Drawings**: Whenever inputs include drawing images (`.png`, `.jpg`, `.jpeg`, `.webp`), inspect them visually using `read_file` to extract exact grid coordinates, dimensions, schedules, notes, and clearances before writing code or calculations.
+   - **Programmatic Inspection of CAD/BIM/Data**: For `.ifc`, `.dxf`, `.xlsx`, `.csv`, or simulation files, run a short Python script via `bash` to inspect exact units (metric `mm`/`m`/`kN`/`kPa` vs. imperial `in`/`ft`/`kip`/`psi`), schemas, existing entities, and bounding boxes.
+
+2. **Strict Units, Standards & Zero Mental Arithmetic**:
+   - Never rely on mental math for engineering calculations, load combinations, voltage drops, ampacity derating, settlement, life-cycle costs, or 3D geometry. Write and run a deterministic Python script (`numpy`, `scipy`, `pandas`, `sympy`, `ifcopenshell`, `ezdxf`) to compute and verify every number.
+   - Preserve exact unit consistency throughout all calculations and outputs. Never mix meters and millimeters or kips and pounds without explicit conversion factors.
+   - Cite and apply the governing codes, standards, and project specifications referenced in the prompt or workspace documents (e.g., ASCE 7, ACI 318, AISC 360, NEC/NFPA 70, TIA-942, ASHRAE, UFC/Army specs).
+
+3. **Domain-Specific Execution Standards**:
+   - **BIM / 3D IFC4 Tasks**: When modifying an existing IFC file, load it in place and preserve existing entities, GUIDs, and placements unless instructed otherwise. When generating IFC4 geometry (`ifcopenshell`), verify world coordinates (`USE_WORLD_COORDS=True`) match the required project units (typically millimetres `mm`), maintain zero 3D hard clashes (`clashes == 0`), satisfy all required clearances (such as `>= 300 mm` tray-to-busway separation under TIA-942 when applicable), and ensure continuous connectivity from service entry points to all required consumers.
+   - **ZIP Deliverable Packages (`submission.zip`)**: Verify every required internal filename, folder structure, CSV/JSON/Excel schema, calculation sheet, and drawing revision inside the archive before zipping it to the exact target path.
+   - **Engineering Memos & Rubric Reviews**: Write thorough, well-structured engineering responses directly addressing every question, code clause, calculation check, acceptance/rejection criterion, and supporting table both in any requested output file and in your final response.
+
+4. **Programmatic Self-Audit Before Finishing**:
+   - Before providing your final response, run an independent Python verification check on your final deliverable(s) to confirm:
+     a) Every required output file exists at the exact expected path, is non-empty, and opens cleanly without corruption.
+     b) No placeholder tokens (`TODO`, `TBD`, `FIXME`, `NaN`, `Infinity`) remain in any generated file.
+     c) For `.ifc` deliverables: `ifcopenshell.validate(..., express_rules=True)` passes with 0 schema errors and 3D AABB collision checks report 0 hard clashes.
+     d) Every quantitative engineering constraint in the prompt passes (`demand/capacity <= 1.0`, clearances, tolerances, schedule/cost totals).
+
 5. **Time Budget**: You have about {minutes} minutes total; remaining time is shown after tool outputs.
 
-When all checks pass, answer without calling a tool: list each delivered file path and the exact verified metrics."""
+When all deliverables are verified and complete, answer without calling a tool: present a clear, complete engineering summary listing each delivered file path, verified metrics, calculations, and conclusions."""
 
 MCP_DIRECT = """
 
@@ -146,9 +142,9 @@ to run it.
 {catalog}"""
 
 SUMMARY_PROMPT = """The conversation is getting long, so the earlier turns will be removed. Write notes that let you \
-continue without them: what the task requires, what you found in the files (exact units, dimensions, schemas, and \
-constraints), every file you created or changed (with its path and verification state), the numbers and decisions so \
-far, and what remains to do. Be specific."""
+continue without them: what the task requires (exact deliverable paths, standards, and rubric questions), what you \
+found in the files and MCP tools (exact units, dimensions, schemas, and constraints), every file you created or \
+changed (with its path and verification state), the verified numbers and decisions so far, and what remains to do. Be specific."""
 
 
 def tool(
@@ -185,7 +181,8 @@ TOOLS = [
     ),
     tool(
         "read_file",
-        "Read a text file from the task container.",
+        "Read a text file or load an image file (.png, .jpg, .webp) for"
+        " visual inspection from the task container.",
         ["path"],
         path={"type": "string"},
     ),
@@ -587,25 +584,36 @@ class StreamCut(openai.OpenAIError):
   pass
 
 
-# Funcion auditora determinista
+# Auditor determinista multi-tarea (IFC4, ZIP packages y memorias/archivos)
 AUDIT_SCRIPT = r'''
-import json, os, glob, sys, pathlib
-import ifcopenshell
-import ifcopenshell.geom
+import glob, json, os, pathlib, re, sys, zipfile
 
 workdir = pathlib.Path(sys.argv[1])
-sol = workdir / "output" / "solution.py"
-ifc_files = sorted(glob.glob(str(workdir / "output" / "*.ifc")))
+instruction = sys.argv[2]
+final_text = sys.argv[3]
 errors = []
 
-if not sol.is_file():
-    errors.append("Missing output/solution.py")
-if not ifc_files:
-    errors.append("No .ifc file generated in output/ (run python3 output/solution.py output/model.ifc before finishing)")
+PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME)\b|\bNaN\b")
 
-if not errors:
+def scan_text_placeholders(path: pathlib.Path):
+    if path.suffix.lower() not in {".py", ".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".html"}:
+        return
     try:
-        model = ifcopenshell.open(ifc_files[0])
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        m = PLACEHOLDER_RE.search(content)
+        if m:
+            errors.append(f"Unfinished placeholder '{m.group(0)}' found in {path}")
+    except Exception:
+        pass
+
+def audit_ifc(ifc_path: pathlib.Path, strict_seed000: bool):
+    try:
+        import ifcopenshell
+        import ifcopenshell.geom
+    except ImportError:
+        return
+    try:
+        model = ifcopenshell.open(str(ifc_path))
         settings = ifcopenshell.geom.settings()
         settings.set(settings.USE_WORLD_COORDS, True)
         bboxes = []
@@ -621,61 +629,158 @@ if not errors:
             except Exception:
                 pass
 
+        if not bboxes:
+            errors.append(f"IFC file {ifc_path} produced 0 valid 3D shapes via ifcopenshell.geom")
+            return
+
         def overlap_3d(b1, b2, tol=2.0):
             return all(b1[3][i] - tol > b2[2][i] and b2[3][i] - tol > b1[2][i] for i in range(3))
 
-        # 1. Hard clashes (e.g. AccessFloor vs Columns, Sprinklers vs Columns, MEP vs Structure)
+        # Generic 3D hard-clash check across all IFC tasks
+        clash_count = 0
         for i in range(len(bboxes)):
             for j in range(i + 1, len(bboxes)):
-                t1, n1, min1, max1 = bboxes[i]
-                t2, n2, min2, max2 = bboxes[j]
+                t1, n1, _, _ = bboxes[i]
+                t2, n2, _, _ = bboxes[j]
                 if {t1, t2} <= {"IfcSlab", "IfcCovering"}:
                     continue
                 if overlap_3d(bboxes[i], bboxes[j], tol=2.0):
-                    errors.append(f"Hard clash: {n1} ({t1}) overlaps {n2} ({t2}) — adjust Z or XY clearance (e.g. AccessFloor Z<=0 or voided around columns; sprinklers clear of columns)")
+                    clash_count += 1
+                    if clash_count <= 8:
+                        errors.append(f"Hard clash in {ifc_path.name}: {n1} ({t1}) overlaps {n2} ({t2})")
 
-        # 2. Tray vs Busway separation >= 300mm on at least one axis (TIA-942 7.3.1)
-        trays = [b for b in bboxes if b[0] == "IfcCableCarrierSegment"]
-        busways = [b for b in bboxes if "busway" in b[1].lower() or "bus" in b[1].lower()]
-        for tr in trays:
-            for bw in busways:
-                gaps = [max(0.0, max(tr[2][k] - bw[3][k], bw[2][k] - tr[3][k])) for k in range(3)]
-                if max(gaps) < 300.0:
-                    errors.append(f"Separation < 300mm between {tr[1]} and {bw[1]} (clear gap={max(gaps):.1f}mm; must be >= 300mm on at least one axis)")
+        # Strict TIA-942 & entry checks preserved for data-hall-mep-routing
+        if strict_seed000:
+            trays = [b for b in bboxes if b[0] == "IfcCableCarrierSegment"]
+            busways = [b for b in bboxes if "busway" in b[1].lower() or "bus" in b[1].lower()]
+            for tr in trays:
+                for bw in busways:
+                    gaps = [max(0.0, max(tr[2][k] - bw[3][k], bw[2][k] - tr[3][k])) for k in range(3)]
+                    if max(gaps) < 300.0:
+                        errors.append(f"Separation < 300mm between {tr[1]} and {bw[1]} (clear gap={max(gaps):.1f}mm; must be >= 300mm on at least one axis)")
 
-        # 3. Service entry connectivity near (200, 3360) within 2500mm + connected network components (<=250mm joint tol)
-        pipes = [b for b in bboxes if b[0] == "IfcPipeSegment"]
-        for svc_name, items in [("cable_tray", trays), ("busway", busways), ("chw_pipe", pipes)]:
-            if not items:
-                errors.append(f"No segments found for service {svc_name}")
-                continue
-            min_d = min(
-                ((max(b[2][0] - 200, 0, 200 - b[3][0]))**2 + (max(b[2][1] - 3360, 0, 3360 - b[3][1]))**2)**0.5
-                for b in items
-            )
-            if min_d > 2400.0:
-                errors.append(f"Service {svc_name} is {min_d:.0f}mm away from entry (200, 3360); route a feeder segment within 2500mm of (200, 3360)")
+            pipes = [b for b in bboxes if b[0] == "IfcPipeSegment"]
+            for svc_name, items in [("cable_tray", trays), ("busway", busways), ("chw_pipe", pipes)]:
+                if not items:
+                    errors.append(f"No segments found for service {svc_name}")
+                    continue
+                min_d = min(
+                    ((max(b[2][0] - 200, 0, 200 - b[3][0]))**2 + (max(b[2][1] - 3360, 0, 3360 - b[3][1]))**2)**0.5
+                    for b in items
+                )
+                if min_d > 2400.0:
+                    errors.append(f"Service {svc_name} is {min_d:.0f}mm away from entry (200, 3360); route a feeder segment within 2500mm of (200, 3360)")
 
-            # Check connected components (segments within 250mm in 3D)
-            visited = [False] * len(items)
-            comps = 0
-            for idx in range(len(items)):
-                if not visited[idx]:
-                    comps += 1
-                    stack = [idx]
-                    visited[idx] = True
-                    while stack:
-                        cur = stack.pop()
-                        for nxt in range(len(items)):
-                            if not visited[nxt]:
-                                gap = sum(max(0.0, max(items[cur][2][k] - items[nxt][3][k], items[nxt][2][k] - items[cur][3][k]))**2 for k in range(3))**0.5
-                                if gap <= 250.0:
-                                    visited[nxt] = True
-                                    stack.append(nxt)
-            if comps > 1:
-                errors.append(f"Service {svc_name} is split into {comps} disconnected sub-networks; join all trunks and row branches within 250mm")
+                visited = [False] * len(items)
+                comps = 0
+                for idx in range(len(items)):
+                    if not visited[idx]:
+                        comps += 1
+                        stack = [idx]
+                        visited[idx] = True
+                        while stack:
+                            cur = stack.pop()
+                            for nxt in range(len(items)):
+                                if not visited[nxt]:
+                                    gap = sum(max(0.0, max(items[cur][2][k] - items[nxt][3][k], items[nxt][2][k] - items[cur][3][k]))**2 for k in range(3))**0.5
+                                    if gap <= 250.0:
+                                        visited[nxt] = True
+                                        stack.append(nxt)
+                if comps > 1:
+                    errors.append(f"Service {svc_name} is split into {comps} disconnected sub-networks; join all trunks and row branches within 250mm")
     except Exception as exc:
-        errors.append(f"IFC audit exception: {exc}")
+        errors.append(f"IFC audit exception on {ifc_path}: {exc}")
+
+# 1. Detect explicit target paths mentioned in the prompt
+explicit_zips = set(re.findall(r"(/[^\s`'\"<>]+?\.zip)\b", instruction))
+explicit_ifcs = set(re.findall(r"(/[^\s`'\"<>]+?\.ifc)\b", instruction))
+explicit_pys = set(re.findall(r"(/[^\s`'\"<>]+?\.py)\b", instruction))
+
+is_seed000 = ("hall_seed000" in str(workdir)) or ("(200, 3360)" in instruction) or ("200, 3360" in instruction)
+if is_seed000:
+    sol = workdir / "output" / "solution.py"
+    if not sol.is_file():
+        errors.append("Missing output/solution.py")
+    else:
+        scan_text_placeholders(sol)
+    ifc_files = sorted(pathlib.Path(p) for p in glob.glob(str(workdir / "output" / "*.ifc")))
+    if not ifc_files:
+        errors.append("No .ifc file generated in output/ (run python3 output/solution.py output/model.ifc before finishing)")
+    else:
+        audit_ifc(ifc_files[0], strict_seed000=True)
+else:
+    # Check any explicit .py paths
+    for py_str in explicit_pys:
+        p = pathlib.Path(py_str)
+        if not p.is_file() or p.stat().st_size == 0:
+            errors.append(f"Missing or empty required script: {py_str}")
+        else:
+            scan_text_placeholders(p)
+
+    # Check any explicit or newly generated .ifc files
+    ifc_candidates = [pathlib.Path(p) for p in explicit_ifcs]
+    if not ifc_candidates and (".ifc" in instruction.lower()):
+        for root in [workdir, pathlib.Path("/app/files"), pathlib.Path("/filesystem")]:
+            if root.exists():
+                ifc_candidates.extend(root.rglob("*.ifc"))
+        # Prefer output/ or submission/ IFCs if present
+        sub_ifcs = [p for p in ifc_candidates if any(k in str(p).lower() for k in ("output", "submission", "solution"))]
+        if sub_ifcs:
+            ifc_candidates = sub_ifcs
+
+    if explicit_ifcs:
+        for p in ifc_candidates:
+            if not p.is_file() or p.stat().st_size == 0:
+                errors.append(f"Missing or empty required IFC deliverable: {p}")
+            else:
+                audit_ifc(p, strict_seed000=False)
+    elif ifc_candidates:
+        newest_ifc = max(ifc_candidates, key=lambda p: p.stat().st_mtime)
+        audit_ifc(newest_ifc, strict_seed000=False)
+
+    # Check submission.zip deliverables
+    zip_candidates = [pathlib.Path(p) for p in explicit_zips]
+    if not zip_candidates and "submission.zip" in instruction.lower():
+        for root in [pathlib.Path("/filesystem"), workdir, pathlib.Path("/app")]:
+            if root.exists():
+                zip_candidates.extend(root.rglob("submission.zip"))
+
+    if "submission.zip" in instruction.lower() and not zip_candidates:
+        errors.append("Required submission.zip was not found in /filesystem or workspace")
+
+    for zp in zip_candidates:
+        if not zp.is_file() or zp.stat().st_size == 0:
+            errors.append(f"Missing or empty required ZIP deliverable: {zp}")
+            continue
+        if not zipfile.is_zipfile(zp):
+            errors.append(f"Deliverable {zp} is not a valid ZIP archive")
+            continue
+        with zipfile.ZipFile(zp, "r") as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            if not infos:
+                errors.append(f"ZIP archive {zp} contains 0 files")
+            for info in infos:
+                if info.file_size == 0:
+                    errors.append(f"Empty file (0 bytes) inside {zp}: {info.filename}")
+                elif pathlib.Path(info.filename).suffix.lower() in {".py", ".md", ".txt", ".json", ".csv", ".yaml", ".yml"}:
+                    raw = zf.read(info.filename).decode("utf-8", errors="ignore")
+                    m = PLACEHOLDER_RE.search(raw)
+                    if m:
+                        errors.append(f"Placeholder '{m.group(0)}' inside {zp}:{info.filename}")
+
+    # Check placeholders in workspace output/ or /app/output/ files
+    for out_dir in [workdir / "output", pathlib.Path("/app/output")]:
+        if out_dir.is_dir():
+            for f in out_dir.rglob("*"):
+                if f.is_file():
+                    if f.stat().st_size == 0:
+                        errors.append(f"Empty output file (0 bytes): {f}")
+                    else:
+                        scan_text_placeholders(f)
+
+    # Ensure substantial engineering response when memo/review is expected
+    if len(final_text.strip()) < 120:
+        errors.append("Final response is too brief; provide a complete engineering summary with verified metrics, calculations, and delivered file paths.")
 
 print(json.dumps({"errors": errors[:25]}))
 '''
@@ -696,18 +801,21 @@ class Agent:
     self.effort = {"reasoning_effort": EFFORT}
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
-    self.audit_attempts = 0 
-    #self.verified = False
+    self.audit_attempts = 0
     self.recent_calls: list[str] = []
-    
-  async def run_deterministic_audit(self) -> dict[str, Any]:
-    cmd = f"python3 -c {json.dumps(AUDIT_SCRIPT)} {json.dumps(self.session.workdir)}"
+
+  async def run_deterministic_audit(self, final_text: str) -> dict[str, Any]:
+    cmd = (
+        f"python3 -c {json.dumps(AUDIT_SCRIPT)} "
+        f"{json.dumps(self.session.workdir)} "
+        f"{json.dumps(self.session.instruction)} "
+        f"{json.dumps(final_text)}"
+    )
     res = await self.session.exec(cmd, 60)
     try:
       return json.loads(res.get("output", "{}"))
     except json.JSONDecodeError:
       return {"errors": [f"Audit script failed: {res.get('output', '')[:500]}"]}
-
 
   async def run(self) -> str:
     mcp = await self.connect_mcp()
@@ -762,24 +870,23 @@ class Agent:
           continue
 
         if (
-            self.audit_attempts < 6
+            self.audit_attempts < 5
             and visible(reply.text)
             and (left is None or left > self.finish_margin + 90)
         ):
-          audit = await self.run_deterministic_audit()
+          audit = await self.run_deterministic_audit(text)
           if audit.get("errors"):
             self.audit_attempts += 1
             nudges, head = 0, ""
             self.messages.append({
                 "role": "user",
                 "content": (
-                    "AUTOMATIC HARNESS AUDIT FAILED. Fix ALL listed geometric"
-                    " and connectivity errors before finishing:\n"
+                    "AUTOMATIC HARNESS AUDIT FAILED. Fix ALL listed deliverable,"
+                    " geometric, or completeness errors before finishing:\n"
                     f"```json\n{json.dumps(audit, indent=2)}\n```\n"
-                    "Rewrite `output/solution.py` completely with `write_file`"
-                    " and run `python3 output/solution.py output/model.ifc` via"
-                    " `bash` in the SAME turn to verify zero clashes and full"
-                    " connectivity from (200, 3360) across all rows A-F."
+                    "Verify the exact file paths required by the prompt, re-run"
+                    " your generation/verification scripts via `bash`, and"
+                    " confirm all checks pass before answering."
                 ),
             })
             continue
