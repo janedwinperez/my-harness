@@ -610,22 +610,51 @@ def audit_ifc(ifc_path: pathlib.Path, strict_seed000: bool):
     try:
         import ifcopenshell
         import ifcopenshell.geom
+        import ifcopenshell.validate
     except ImportError:
         return
     try:
         model = ifcopenshell.open(str(ifc_path))
+        vlogger = ifcopenshell.validate.json_logger()
+        ifcopenshell.validate.validate(model, vlogger, express_rules=True)
+        for stmt in getattr(vlogger, "statements", [])[:5]:
+            errors.append(f"IFC schema/EXPRESS rule error in {ifc_path.name}: {stmt.get('message', stmt)}")
+
+        try:
+            from shapely.geometry import Polygon
+            from shapely.ops import unary_union
+            has_shapely = True
+        except ImportError:
+            has_shapely = False
+
         settings = ifcopenshell.geom.settings()
         settings.set(settings.USE_WORLD_COORDS, True)
         bboxes = []
+        polys_2d = []
         for el in model.by_type("IfcProduct"):
             if not getattr(el, "Representation", None):
                 continue
             try:
                 shape = ifcopenshell.geom.create_shape(settings, el)
                 verts = shape.geometry.verts
+                faces = shape.geometry.faces
                 xs, ys, zs = verts[0::3], verts[1::3], verts[2::3]
-                if xs:
-                    bboxes.append((el.is_a(), el.Name or "", [min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)]))
+                if not xs:
+                    continue
+                etype = el.is_a()
+                ename = el.Name or ""
+                bboxes.append((etype, ename, [min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)]))
+                if has_shapely and faces:
+                    tris = []
+                    for k in range(0, len(faces), 3):
+                        i0, i1, i2 = faces[k], faces[k + 1], faces[k + 2]
+                        tri = Polygon([(xs[i0], ys[i0]), (xs[i1], ys[i1]), (xs[i2], ys[i2])])
+                        if tri.is_valid and tri.area > 1e-6:
+                            tris.append(tri)
+                    if tris:
+                        fp = unary_union(tris).buffer(0)
+                        if not fp.is_empty and fp.area > 1e-6:
+                            polys_2d.append((etype, ename, fp))
             except Exception:
                 pass
 
@@ -648,6 +677,29 @@ def audit_ifc(ifc_path: pathlib.Path, strict_seed000: bool):
                     clash_count += 1
                     if clash_count <= 8:
                         errors.append(f"Hard clash in {ifc_path.name}: {n1} ({t1}) overlaps {n2} ({t2})")
+
+        # 2D footprint intersection check (e.g. roads/corridors/routes crossing buildings/structures)
+        if has_shapely and len(polys_2d) > 1:
+            route_kw = ("road", "path", "corridor", "pavement", "lane", "route", "trench", "ductbank")
+            bldg_types = {"IfcBuilding", "IfcBuildingElementProxy", "IfcWall", "IfcWallStandardCase", "IfcColumn"}
+            fp_clashes = 0
+            for i in range(len(polys_2d)):
+                t1, n1, p1 = polys_2d[i]
+                n1_low = n1.lower()
+                is_route_1 = any(k in n1_low for k in route_kw) or t1 in {"IfcCivilElement", "IfcCourse", "IfcPavement"}
+                for j in range(len(polys_2d)):
+                    if i == j:
+                        continue
+                    t2, n2, p2 = polys_2d[j]
+                    n2_low = n2.lower()
+                    is_route_2 = any(k in n2_low for k in route_kw) or t2 in {"IfcCivilElement", "IfcCourse", "IfcPavement"}
+                    is_bldg_2 = (t2 in bldg_types) and not is_route_2
+                    if is_route_1 and is_bldg_2:
+                        inter = p1.intersection(p2)
+                        if not inter.is_empty and inter.area > 1e-3:
+                            fp_clashes += 1
+                            if fp_clashes <= 8:
+                                errors.append(f"2D footprint clash in {ifc_path.name}: route/road '{n1}' ({t1}) crosses structure '{n2}' ({t2}) (overlap area={inter.area:.3f})")
 
         # Strict TIA-942 & entry checks preserved for data-hall-mep-routing
         if strict_seed000:
@@ -720,7 +772,7 @@ else:
     # Check any explicit or newly generated .ifc files
     ifc_candidates = [pathlib.Path(p) for p in explicit_ifcs]
     if not ifc_candidates and (".ifc" in instruction.lower()):
-        for root in [workdir, pathlib.Path("/app/files"), pathlib.Path("/filesystem")]:
+        for root in [workdir, pathlib.Path("/app"), pathlib.Path("/app/files"), pathlib.Path("/filesystem")]:
             if root.exists():
                 ifc_candidates.extend(root.rglob("*.ifc"))
         # Prefer output/ or submission/ IFCs if present
