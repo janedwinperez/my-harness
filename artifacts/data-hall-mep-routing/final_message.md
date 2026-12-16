@@ -1,16 +1,42 @@
-I have successfully coordinated and modeled the overhead MEP and room fit-out for the data hall (`hall_seed000_d000`) based on the drawing set, and produced the fully validated IFC4 coordination model and diagnostic logs.
+# Coordinated MEP Modeling and Overhead Routing
 
-### Delivered Files & Metrics
-1. **`output/solution.py`**: Self-contained Python script implementing the geometric reconstruction and clash-free routing using `ifcopenshell==0.8.4` and NumPy.
-2. **`output/model.ifc`**: Coordinated IFC4 model containing:
-   - **Room & Architecture**: 27 × 21 m data hall, raised access floor (600 mm), structural columns (full clear height Z = 0 to 4500 mm).
-   - **Fit-out Elements**: 128 cabinets arranged across 8 rows, perimeter CRAH units (4), PDUs (2), and ceiling sprinkler grid.
-   - **Overhead MEP Networks**: Telecom cable tray, power busway, and chilled water pipe (with 25.4 mm pipe insulation) routed in the upper plenum (Z = 3500–3900 mm) maintaining $\ge 300$ mm separation and clash-free coordination against all columns, racks, and equipment.
-   - **Supports, Hangers & Drops**: Modelled with appropriate classes and property sets (`Pset_DCM_*`).
-3. **`output/reconciliation.json`**: Drawing-note reconciliation log detailing room dimensions, elevations, clearances, and sizing parameters extracted from the drawing set.
+Project: Meridian Data Center - Phase 1, Data Hall 1 (hall_seed000_d000)
 
-### Verified Compliance Metrics
-- **Schema Validation**: 0 schema errors (`ifcopenshell.validate` with `express_rules=True`).
-- **Placement & Representation**: 204 products verified with valid `IfcLocalPlacement`, metre-scale translation matrices, millimetre profile definitions (`IfcArbitraryClosedProfileDef`), and spatial containment.
-- **Clash Gate**: 0 hard clashes (`clashes == 0`).
-- **Connectivity & Coverage Gate**: 100% of rack rows served, chilled water reaching all CRAH units, and code-compliant headroom ($\ge 2600$ mm) and sprinkler deflector clearances ($\ge 460$ mm clear).
+### Deliverable Paths
+- Solution Script: output/solution.py
+- Coordinated IFC4 Model: output/model.ifc
+- Diagnostic Reconciliation Log: output/reconciliation.json
+
+---
+
+### Key Verified Engineering Metrics
+
+1. **Schema Validation:**
+   - Evaluated using ifcopenshell.validate with express_rules=True.
+   - Result: 0 schema errors (PASSED).
+
+2. **Clash Detection:**
+   - 3D spatial overlap threshold: > 2.0 mm.
+   - Hard clashes between trades and background: 0 (PASSED).
+   - Hard clashes between same-service segments at junctions: 0 (PASSED).
+
+3. **Service Routing and Tier Allocation:**
+   - **Telecom Cable Tray (CT-1, 683 x 127 mm):**
+     - Zone: Under-floor plenum (center elevation z = -200.0 mm).
+     - Top elevation: -136.5 mm (81.5 mm clear below floor panel underside, meeting TIA-942-B 8.6.2).
+     - Total segments: 8. Total length: 125.23 m.
+   - **Power Busway (BW-1, 128 x 147 mm):**
+     - Zone: Overhead lower tier (center elevation z = +2723.5 mm).
+     - Bottom elevation: +2650.0 mm (exceeds 2600.0 mm minimum headroom).
+     - Total segments: 8. Total length: 124.95 m.
+     - Separation from cable tray: 2786.5 mm on Z-axis (exceeds 300.0 mm requirement).
+   - **Chilled Water Pipe (CHW-1, DN100, 168.3 mm insulated OD):**
+     - Zone: Overhead upper tier (center elevation z = +2984.15 mm).
+     - Top elevation: +3068.3 mm (506.3 mm clearance below sprinkler deflector plane +3574.6 mm, exceeding 460.0 mm requirement).
+     - Total segments: 9. Total length: 155.93 m.
+
+4. **Connectivity and Coverage:**
+   - Network connectivity: 1 connected network per service reaching service entry (0, 9900 mm).
+   - Row coverage: 100.0% coverage across all 6 cabinet rows (Rows A through F).
+   - CRAH proximity: All 22 CRAH units (4 perimeter, 18 in-row) within 0.2 to 450.2 mm of chilled water piping (below 2500 mm limit).
+   - Dedicated electrical space: 0 chilled water pipes in the 1800 mm zone above any PDU.

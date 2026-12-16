@@ -1,66 +1,65 @@
 {
   "format": 1,
   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-  "created": "2026-12-15T16:19:29Z",
+  "created": "2026-12-16T22:02:56Z",
   "harness": {
     "name": "my-harness",
     "model_api": "google-cloud/gemini-3.8-flash",
-    "tree": "9f01b0428428af419fe00aad87f8560ae6c675b7e9c09e284a1c8e8e59f2e997",
+    "tree": "1c3b991e8c65d4bb29ce4dd0e7a01091fc559c4ad50894488fdc34af61757978",
     "files": {
       ".gitignore": "100644 fda3ba9bfb473fac576abce66431240652b74131",
       "README.md": "100644 de2e6b2eee1be74cf9357cf849f03d9ddbe990a3",
       "artifact_thumb.png": "100644 c88b6fa2ca761beadd410d0ac154c34858825236",
       "autocad_3d_560x280.png": "100644 b1982d30935e48013c338a960eb9d57077a3f8df",
       "requirements.txt": "100644 13ba6dbe5a230d71da63dd42ee49e86f580056dc",
-      "serve.py": "100644 032399643f4a93f6e04f3e87422e0d255bd3c737",
-      "serve.py.bak": "100644 a8a3925b28bdc6417ec17a5b3b9e380a26ce6621",
+      "serve.py": "100644 e97359b317b434fd0f81d63ddf1a4a3648dc1b1f",
       "submission.yaml": "100644 4b7f74e9ed68c102c0ef921540e7c3b80068138c",
       "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40",
       "thumbnail.png": "100644 ce7dbe6582c7e8014087329549a68bea7931b4ed"
     },
-    "commit": "94bf009fbdf007cc62345f1cbb01961ba748e825",
+    "commit": "97fbf08f8edf699d8101b34952136de28532a467",
     "dirty": true
   },
   "tasks": {
-    "data-hall-mep-routing": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "my-harness-20261212-215413",
-      "trial": "data-hall-mep-routing__vrJY4Nr",
+    "data-center-site-model": {
+      "run": "my-harness-20261216-132645",
+      "trial": "data-center-site-model__Z42BEpk",
       "ended": "ok",
-      "reward": 0.0,
-      "tree": "41399cc59dcb81f86d0035dac2de6076840a4cdc5f9343ab81fb25ea04b1fe05",
+      "reward": 1.0,
+      "tree": "1c3b991e8c65d4bb29ce4dd0e7a01091fc559c4ad50894488fdc34af61757978",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
-        "app/files/dc_model__hall_seed000_d000__mep_routing/output/solution.py": "94e2f9522cffb171755e03f8f8e69175cbdaee26"
+        "app/files/frontier__DCBim__p6_002/submission/model.ifc": "3c086859ac78d70b141e3365115a4579b911e02c"
       },
-      "final_message": "694fb71217afe58d9c5e3641449b5f54b096c5b3",
+      "final_message": "3951377fe6c974fca4d42691f0b68f14b3127e0b",
       "deleted": [],
       "skipped": []
     },
-    "data-center-site-model": {
-      "run": "my-harness-20261215-100335",
-      "trial": "data-center-site-model__hAbQhv9",
+    "data-hall-mep-routing": {
+      "run": "my-harness-20261216-132645",
+      "trial": "data-hall-mep-routing__tXxH9xz",
       "ended": "ok",
-      "reward": 1.0,
-      "tree": "9f01b0428428af419fe00aad87f8560ae6c675b7e9c09e284a1c8e8e59f2e997",
+      "reward": 0.593184,
+      "tree": "1c3b991e8c65d4bb29ce4dd0e7a01091fc559c4ad50894488fdc34af61757978",
       "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
-        "app/files/frontier__DCBim__p6_002/submission/model.ifc": "e58a44e71c3d4a38be86c01b5848394e3e531d52"
+        "app/files/dc_model__hall_seed000_d000__mep_routing/output/solution.py": "6dce01b6d531ef70d3f2c2a269c4adff3a33ef79"
       },
-      "final_message": "b74ae73956776da53486c4145fe8e8521f6e406e",
+      "final_message": "25320f1bcbde45a8105d7f95e73474db5f3ef51b",
       "deleted": [],
       "skipped": []
     },
     "data-hall-mep-routing-offset": {
-      "run": "my-harness-20261215-100335",
-      "trial": "data-hall-mep-routing-offset__PMBYSSR",
+      "run": "my-harness-20261216-132645",
+      "trial": "data-hall-mep-routing-offset__yb5MZkX",
       "ended": "ok",
-      "reward": 0.580239,
-      "tree": "9f01b0428428af419fe00aad87f8560ae6c675b7e9c09e284a1c8e8e59f2e997",
+      "reward": 0.0,
+      "tree": "1c3b991e8c65d4bb29ce4dd0e7a01091fc559c4ad50894488fdc34af61757978",
       "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
-        "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "56ccb2dc77786e5249e494e868ea839976e1e90a"
+        "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "5674f0c6a5d770417cc7f675c30fc2f8c285f507"
       },
-      "final_message": "46f41ef1a033f41faa9c3ffbd344a217cdbe6877",
+      "final_message": "89a151c049373ea0f57557683b65c8b5921c77f4",
       "deleted": [],
       "skipped": []
     }
